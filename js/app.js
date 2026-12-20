@@ -20,40 +20,11 @@ const $ = id => document.getElementById(id);
 function esc(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.style.display="block"; clearTimeout(toast._t); toast._t=setTimeout(()=>t.style.display="none",2600); }
 
-// ---- 음성
-let voices = [];
-function loadVoices(){
-  if(!("speechSynthesis" in window)) return;
-  voices = speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang));
-  voices.sort((a,b)=> (/en[-_]US/i.test(b.lang)) - (/en[-_]US/i.test(a.lang)) || a.name.localeCompare(b.name));
-  const sel = $("voiceSel"); sel.innerHTML = "";
-  if(!voices.length){ sel.innerHTML = '<option>(영어 음성 없음)</option>'; return; }
-  voices.forEach(v=>{ const o=document.createElement("option"); o.value=v.name; o.textContent=v.name+" ("+v.lang+")"; sel.appendChild(o); });
-  const pref = ["Samantha","Google US English","Aria","Jenny","Ava","Allison","Zira"];
-  let pick = voices.find(v=>v.name===S.voice);
-  if(!pick) for(const p of pref){ pick = voices.find(v=>v.name.includes(p) && /en[-_]US/i.test(v.lang)); if(pick) break; }
-  if(!pick) pick = voices.find(v=>/en[-_]US/i.test(v.lang)) || voices[0];
-  sel.value = pick.name; S.voice = pick.name;
-}
-if("speechSynthesis" in window){ loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 function speakText(en){
   if(/^[A-Z]{2}$/.test(en)) en = en.split("").join(" ");   // TV
   if(en==="close") en = "cloze";                            // 닫다(동사) 발음
   return en.replace(/~/g," ").replace(/-ing/g," ").replace(/\s+/g," ").trim();
 }
-function tts(text, rate){
-  if(!("speechSynthesis" in window)) return false;
-  try{
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    const v = voices.find(v=>v.name===S.voice);
-    if(v){ u.voice = v; u.lang = v.lang; } else u.lang = "en-US";
-    u.rate = rate || 0.9; u.pitch = 1;
-    speechSynthesis.speak(u);
-    return true;
-  }catch(e){ return false; }
-}
-
 // ---- 원어민 녹음 (Free Dictionary API → Wiktionary/Wikimedia Commons 사람 녹음)
 const A = new Audio(); A.preload = "auto";
 let unlocked = false, playTok = 0;
@@ -83,7 +54,7 @@ async function lookup(word){
   return res;
 }
 function setSrc(cls, txt){ const e=$("cS"); if(e){ e.className="src "+cls; e.textContent=txt; } }
-function stopAll(){ playTok++; try{ A.pause(); }catch(e){} try{ if("speechSynthesis" in window) speechSynthesis.cancel(); }catch(e){} }
+function stopAll(){ playTok++; try{ A.pause(); }catch(e){} }
 function playUrl(url, rate, tok){
   return new Promise((res, rej)=>{
     if(tok!==playTok) return res("cancel");
@@ -105,7 +76,6 @@ function playG(url, rate, tok, onStart){
   });
 }
 function nativeList(it){
-  if(S.engine==="tts") return null;
   if(it.cands) return it.cands.length ? it.cands : null;
   if(it.en==="close") return null;
   const w = it.say.toLowerCase().replace(/[^a-z' ]/g," ").split(/\s+/).filter(Boolean);
@@ -114,50 +84,34 @@ function nativeList(it){
 async function playItem(it, slow){
   stopAll(); const tok = playTok;
   const list = nativeList(it);
-  const synth = (why)=>{
-    if(tok!==playTok) return;
-    const ok = tts(it.say, slow?0.55:0.9);
-    setSrc("syn", ok ? "🤖 합성음 · "+why : "소리를 재생할 수 없어요 (브라우저가 음성을 지원하지 않아요)");
-  };
-  if(S.engine==="tts") return synth("합성음 모드");
+  const none = why=>{ if(tok===playTok) setSrc("syn", "🔇 "+why); };
+  if(!list) return none(it.letter ? "이 글자는 사람이 녹음한 소리가 없어요" : "표현·문장은 사람이 녹음한 소리가 없어서 읽어 주지 않아요");
   setSrc("ld", "원어민 발음 찾는 중…");
   const rate = slow?0.7:1;
-  // 1순위: 구글 사전 발음(미국식) — 단어만, 서버에 없으면 바로 다음 방법으로
-  for(const w of (list||[])){
+  // 1순위: 구글 사전 발음(미국식, 사람 녹음)
+  for(const w of list){
     const g = gUrl(w); if(!g) continue;
     try{
       const x = await playG(g, rate, tok, ()=>setSrc("nat", "🎙 구글 사전 발음 · 미국식"+(it.letter?" (알파벳 이름과 같은 소리)":"")));
-      if(x==="cancel") return;
       return;
     }catch(e){ if(tok!==playTok) return; }
   }
-  // 2순위: 구글 번역 음성 — 단어·표현·문장 모두 가능(구글이 만든 음성)
-  try{
-    const q = it.say.replace(/~/g,"").replace(/\bTV\b/g,"T V");
-    const x = await playG("https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=en&q="+encodeURIComponent(q), rate, tok,
-      ()=>setSrc("nat", "🔊 구글 음성 · 표현·문장도 읽어줘요"));
-    if(x==="cancel") return;
-    return;
-  }catch(e){ if(tok!==playTok) return; }
-  // 3순위: Wiktionary 사람 녹음(dictionaryapi.dev)
+  // 2순위: Wiktionary 사람 녹음(dictionaryapi.dev)
   let r = null;
-  if(!list) return synth("인터넷 연결이 없거나 구글 음성을 불러오지 못해 합성음이에요");
   for(const w of list){
     r = await lookup(w);
     if(tok!==playTok) return;
-    if(r && r.err) return synth("인터넷 연결이 없어 합성음으로 재생했어요");
+    if(r && r.err) return none("인터넷 연결이 필요해요");
     if(r) break;
   }
-  if(!r) return synth(it.letter ? "이 글자는 녹음이 없어 합성음이에요" : "이 단어는 녹음이 없어 합성음이에요");
+  if(!r) return none(it.letter ? "이 글자는 사람이 녹음한 소리가 없어요" : "이 단어는 사람이 녹음한 소리가 없어요");
   try{
     setSrc("nat", "🎙 원어민 녹음 · "+r.acc+(it.letter?" (알파벳 이름과 같은 소리)":""));
-    const x = await playUrl(r.url, rate, tok);
-    if(x==="cancel") return;
-  }catch(e){ if(tok===playTok) synth("녹음을 불러오지 못해 합성음으로 재생했어요"); }
+    await playUrl(r.url, rate, tok);
+  }catch(e){ none("녹음을 불러오지 못했어요"); }
 }
 async function prefetch(items){
-  if(S.engine==="tts") return;
-  for(const it of items){ const l=nativeList(it); if(l && !AC.has(l[0])){ await lookup(l[0]); await new Promise(r=>setTimeout(r,120)); } }
+  for(const it of items){ const l=nativeList(it); if(!l) continue; const g=gUrl(l[0]); if(g){ try{ const a=new Audio(); a.preload="auto"; a.src=g; }catch(e){} } }
 }
 
 // ---- 현재 항목 / 카드
@@ -186,8 +140,6 @@ document.addEventListener("keydown", e=>{
   if(e.key==="ArrowLeft") $("bPrev").click();
   if(e.key===" " && !$("sheet").classList.contains("hidden")){ e.preventDefault(); $("bPlay").click(); }
 });
-$("voiceSel").onchange = e=>{ S.voice = e.target.value; store.set("voice", S.voice); const it=cur(); setSrc("syn","🤖 합성음 목소리를 바꿨어요 (녹음이 없을 때만 사용돼요)"); tts(it?it.say:"Hello! Nice to meet you.",0.9); };
-$("engSel").onchange = e=>{ S.engine = e.target.value; store.set("engine", S.engine); stopAll(); const it=cur(); if(it) playItem(it,false); };
 $("alwaysIpa").onchange = e=>{ S.always = e.target.checked; store.set("always", S.always); render(); };
 
 // ---- 렌더
@@ -207,7 +159,7 @@ function renderDays(){
 }
 function render(){
   document.querySelectorAll("#levelSeg button").forEach(b=> b.classList.toggle("on", b.dataset.l===S.level));
-  $("alwaysIpa").checked = S.always; $("engSel").value = S.engine;
+  $("alwaysIpa").checked = S.always;
   renderDays();
   if(S.level==="34" && S.day===0) return renderAlpha();
   if(!DATA[S.level].find(d=>d.n===S.day)) S.day = 1;
@@ -259,11 +211,11 @@ function spellHTML(){
     +(sp.graded && nOk<30 ? '<button class="btn" id="spRetry">틀린 것만 다시</button>' : '')
     +'<span class="score">'+(sp.graded ? '점수 '+nOk+' / 30' : '')+'</span></div>';
   h += '<p class="legend">'+(sp.listen?'🔊 버튼을 눌러 소리를 듣고':'우리말 뜻을 보고')+' 영어 철자를 입력하세요. 대소문자와 마침표·물음표는 달라도 맞는 것으로 처리돼요. (~ 표시는 쓰지 않아도 돼요) Enter를 누르면 다음 칸으로 가요.</p>';
-  h += '<div class="row head spell"><div>번호</div><div>'+(sp.listen?'듣기':'우리말 뜻')+'</div><div>영어로 쓰기</div><div>채점</div></div>';
+  h += '<div class="row head spell"><div>번호</div><div>'+(sp.listen?'듣기(표현·문장은 뜻)':'우리말 뜻')+'</div><div>영어로 쓰기</div><div>채점</div></div>';
   S.list.forEach((it,i)=>{
     const typed = sp.typed[i]||""; const done = sp.graded || sp.locked[i];
     const r = sp.res[i];
-    const q = sp.listen ? '<button class="lis" data-sp="'+i+'">🔊 듣기</button>' : '<span>'+esc(it.ko)+'</span><button class="lis" data-sp="'+i+'" aria-label="소리 듣기">🔊</button>';
+    const q = (sp.listen && nativeList(it)) ? '<button class="lis" data-sp="'+i+'">🔊 듣기</button>' : (sp.listen ? '<span>'+esc(it.ko)+'</span>' : '<span>'+esc(it.ko)+'</span>'+(nativeList(it)?'<button class="lis" data-sp="'+i+'" aria-label="소리 듣기">🔊</button>':''));
     h += '<div class="row spell" data-i="'+i+'"><div class="no" style="padding-top:12px">'+(i+1)+'</div><div class="q">'+q+'</div>'
       +'<div><input class="sin '+(done?(r?"ok":"bad"):"")+'" data-s="'+i+'" value="'+esc(typed)+'" '+(done?"disabled":"")+' autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="'+(sp.hint?esc(hintOf(it.en)):"")+'">'
       +(done && !r ? '<div class="corr">정답: '+esc(it.en)+'</div>' : '')+'</div>'

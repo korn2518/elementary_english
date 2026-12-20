@@ -1,5 +1,5 @@
 // 오프라인에서도 열리게 하는 서비스워커. 인터넷이 되면 항상 최신 파일을 먼저 받아요(network-first).
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const CACHE = "eng30-" + VERSION;
 const CORE = ["./","index.html","css/app.css","js/config.js","js/store.js","js/sync.js","js/app.js","js/ui.js","data/words.json","manifest.webmanifest","version.json","icons/icon-192.png","icons/icon-512.png"];
 self.addEventListener("install", e=>{ e.waitUntil(caches.open(CACHE).then(c=>c.addAll(CORE)).catch(()=>{}).then(()=>self.skipWaiting())); });
